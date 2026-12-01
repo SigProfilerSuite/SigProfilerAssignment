@@ -13,6 +13,7 @@ Run with: pytest tests/test_decomposition_files.py -v
 import contextlib
 import io
 import os
+import re
 import subprocess
 import sys
 
@@ -1420,3 +1421,119 @@ class TestParallelAssignmentLog:
             "Assignment_Solution_Samples_Stats.txt",
             "Assignment_Solution_Signature_Assignment_log.txt",
         ]
+
+
+# ─── previous results in the same output folder ──────────────────────────────────────────────
+
+PREVIOUS_RUN = re.compile(r"^Assignment_Solution_previous_run_\d{8}-\d{6}$")
+
+
+def _fit_quiet(fn, **kwargs):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        fn(make_plots=False, cpu=1, **kwargs)
+    return buf.getvalue()
+
+
+class TestPreviousResults:
+    @pytest.fixture(scope="class")
+    def two_runs(self, inputs, tmp_path_factory):
+        d = tmp_path_factory.mktemp("two_runs")
+        second = d / "second_samples.txt"
+        inputs["samples"][["S2"]].rename(columns={"S2": "Z"}).to_csv(second, sep="\t")
+        out = d / "out"
+        _fit_quiet(Analyze.cosmic_fit, samples=inputs["samples_path"], output=str(out), export_probabilities=True)
+        printed = _fit_quiet(Analyze.cosmic_fit, samples=str(second), output=str(out), export_probabilities=False)
+        archived = [name for name in os.listdir(out) if PREVIOUS_RUN.match(name)]
+        return {"out": out, "printed": printed, "archived": archived, "first": inputs["samples_path"]}
+
+    def test_previous_solution_moved_aside(self, two_runs):
+        assert len(two_runs["archived"]) == 1
+        previous = two_runs["out"] / two_runs["archived"][0]
+        acts = pd.read_csv(previous / "Activities" / "Assignment_Solution_Activities.txt", sep="\t", index_col=0)
+        assert sorted(acts.index) == ["S1", "S2", "S3"]
+        assert (previous / "Activities" / "Decomposed_MutationType_Probabilities.txt").is_file()
+
+    def test_new_solution_holds_only_new_results(self, two_runs):
+        solution = two_runs["out"] / "Assignment_Solution"
+        assert list(_assignment_activities(two_runs["out"]).index) == ["Z"]
+        assert not (solution / "Activities" / "Decomposed_MutationType_Probabilities.txt").exists()
+
+    def test_previous_metadata_kept_with_its_solution(self, two_runs):
+        previous = two_runs["out"] / two_runs["archived"][0]
+        with open(previous / "JOB_METADATA_SPA.txt") as fh:
+            assert "samples: " + two_runs["first"] in fh.read()
+
+    def test_move_is_reported(self, two_runs):
+        message = "Previous results in Assignment_Solution were moved to {}.".format(two_runs["archived"][0])
+        assert message in two_runs["printed"]
+        with open(two_runs["out"] / "JOB_METADATA_SPA.txt") as fh:
+            assert message in fh.read()
+
+    def test_other_mode_solution_kept_with_its_metadata(self, inputs, tmp_path):
+        _fit_quiet(Analyze.cosmic_fit, samples=inputs["samples_path"], output=str(tmp_path))
+        _fit_quiet(Analyze.denovo_fit, samples=inputs["samples_path"], signatures=inputs["denovo_path"],
+                   output=str(tmp_path))
+        assert not [name for name in os.listdir(tmp_path) if "_previous_run_" in name]
+        with open(tmp_path / "Assignment_Solution" / "JOB_METADATA_SPA.txt") as fh:
+            assert "cosmic_fit_option: True" in fh.read()
+        with open(tmp_path / "De_Novo_Solution" / "JOB_METADATA_SPA.txt") as fh:
+            assert "denovo_refit_option: True" in fh.read()
+
+    def test_extractor_call_moves_nothing(self, tmp_path):
+        _extractor_call(tmp_path, samples_as_frame=False)
+        _extractor_call(tmp_path, samples_as_frame=False)
+        suggested = tmp_path / "SBS96" / "Suggested_Solution"
+        assert sorted(os.listdir(suggested)) == ["COSMIC_SBS96_Decomposed_Solution", "SBS96_De-Novo_Solution"]
+
+
+class TestArchivePreviousSolutions:
+    def test_moves_existing_folders_and_skips_missing(self, tmp_path):
+        from SigProfilerAssignment.decomposition import archive_previous_solutions
+        (tmp_path / "Assignment_Solution").mkdir()
+        messages = archive_previous_solutions(
+            [str(tmp_path / "Assignment_Solution"), str(tmp_path / "De_Novo_Solution")], "20261201-171500")
+        assert sorted(os.listdir(tmp_path)) == ["Assignment_Solution_previous_run_20261201-171500"]
+        assert messages == ["Previous results in Assignment_Solution were moved to "
+                            "Assignment_Solution_previous_run_20261201-171500."]
+
+    def test_same_timestamp_gets_a_suffix(self, tmp_path):
+        from SigProfilerAssignment.decomposition import archive_previous_solutions
+        for _ in range(2):
+            (tmp_path / "Assignment_Solution").mkdir()
+            archive_previous_solutions([str(tmp_path / "Assignment_Solution")], "20261201-171500")
+        assert sorted(os.listdir(tmp_path)) == ["Assignment_Solution_previous_run_20261201-171500",
+                                                "Assignment_Solution_previous_run_20261201-171500_2"]
+
+
+# ─── settings recorded in JOB_METADATA_SPA.txt ──────────────────────────────────────────────
+
+def _metadata(output):
+    with open(os.path.join(output, "JOB_METADATA_SPA.txt")) as fh:
+        return fh.read()
+
+
+class TestMetadataSettings:
+    def test_assignment_settings(self, cosmic_run):
+        text = _metadata(cosmic_run)
+        for line in ("\tconnected_sigs: True\n", "\tadd_background_signatures: True\n",
+                     "\texclude_signature_subgroups: None\n", "\texport_probabilities_per_mutation: False\n",
+                     "\tmake_plots: False\n", "\tsample_reconstruction_plots: False\n"):
+            assert line in text, line
+
+    def test_library_versions(self, cosmic_run):
+        text = _metadata(cosmic_run)
+        for name in ("Scipy version: ", "Matplotlib version: ", "Joblib version: "):
+            assert name in text, name
+
+    def test_signatures_path(self, denovo_run, inputs):
+        assert "\tsignatures: {}\n".format(inputs["denovo_path"]) in _metadata(denovo_run)
+
+    def test_signature_database_path(self, inputs, tmp_path):
+        _run(Analyze.cosmic_fit, tmp_path, samples=inputs["samples_path"], signature_database=inputs["db_path"])
+        assert "\tsignature_database: {}\n".format(inputs["db_path"]) in _metadata(tmp_path)
+
+    def test_no_signature_lines_when_not_given(self, cosmic_run):
+        text = _metadata(cosmic_run)
+        assert "\tsignatures: " not in text
+        assert "\tsignature_database: " not in text

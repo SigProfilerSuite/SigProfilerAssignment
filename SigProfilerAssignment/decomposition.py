@@ -14,8 +14,13 @@ from SigProfilerAssignment import decompose_subroutines as sub
 from SigProfilerAssignment.DecompositionPlots import PlotDecomposition as plot_decomp
 import SigProfilerAssignment
 
+import shutil
+
+import joblib
+import matplotlib
 import numpy as np
 import pandas as pd
+import scipy
 import SigProfilerMatrixGenerator
 from SigProfilerMatrixGenerator.scripts import (
     SigProfilerMatrixGeneratorFunc as datadump,
@@ -174,6 +179,29 @@ def generate_sample_reconstruction(
     return pdf_output_path
 
 
+def archive_previous_solutions(directories, timestamp):
+    """Rename existing solution folders to <folder>_previous_run_<timestamp> (with _2, _3... if that
+    name exists), so that a new run never mixes its outputs with those of a previous run. Missing
+    folders are skipped. Returns one message per renamed folder."""
+    messages = []
+    for directory in directories:
+        directory = os.path.normpath(directory)
+        if not os.path.isdir(directory):
+            continue
+        base = "{}_previous_run_{}".format(directory, timestamp)
+        target, n = base, 1
+        while os.path.exists(target):
+            n += 1
+            target = "{}_{}".format(base, n)
+        os.rename(directory, target)
+        messages.append(
+            "Previous results in {} were moved to {}.".format(
+                os.path.basename(directory), os.path.basename(target)
+            )
+        )
+    return messages
+
+
 def record_parameters(sysdata, execution_parameters, start_time):
     sysdata.write("\n--------------EXECUTION PARAMETERS--------------\n")
     sysdata.write("INPUT DATA\n")
@@ -183,6 +211,12 @@ def record_parameters(sysdata, execution_parameters, start_time):
         sysdata.write("\tsamples: {}\n".format(execution_parameters["samples"]))
     else:
         sysdata.write("\tsamples: {}\n".format(type(execution_parameters["samples"])))
+    for key in ("signatures", "signature_database"):
+        value = execution_parameters.get(key)
+        if value is not None:
+            if not isinstance(value, (str, os.PathLike)):
+                value = type(value)
+            sysdata.write("\t{}: {}\n".format(key, value))
 
     sysdata.write("\tcpu: {}\n".format(execution_parameters["cpu"]))
     if execution_parameters["volume"] is not None:
@@ -236,6 +270,16 @@ def record_parameters(sysdata, execution_parameters, start_time):
     sysdata.write(
         "\tcosmic_fit_option: {}\n".format(execution_parameters["cosmic_fit_option"])
     )
+    for key in (
+        "connected_sigs",
+        "add_background_signatures",
+        "exclude_signature_subgroups",
+        "export_probabilities_per_mutation",
+        "make_plots",
+        "sample_reconstruction_plots",
+    ):
+        if key in execution_parameters:
+            sysdata.write("\t{}: {}\n".format(key, execution_parameters[key]))
     sysdata.write("\n-------Analysis Progress------- \n")
     sysdata.write("[{}] Analysis started: \n".format(str(start_time).split(".")[0]))
 
@@ -498,6 +542,23 @@ def spa_analyze(
     except:
         print("The {} folder could not be created".format("output"))
 
+    # solution folders written by this run; one left by a previous run is renamed so that the
+    # outputs of two runs are never mixed (SigProfilerExtractor manages its own folders)
+    run_directories = [
+        directory
+        for directory, used in (
+            (layer_directory1, denovo_refit_option),
+            (layer_directory2, decompose_fit_option),
+            (layer_directory3, cosmic_fit_option),
+        )
+        if used
+    ]
+    if devopts is None:
+        timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        for message in archive_previous_solutions(run_directories, timestamp):
+            print(message)
+            input_warnings.append(message)
+
     start_time = datetime.datetime.now()  # start time
 
     execution_parameters = {
@@ -523,6 +584,11 @@ def spa_analyze(
         "make_plots": make_plots,
         "volume": volume,
         "cpu": cpu,
+        "connected_sigs": connected_sigs,
+        "add_background_signatures": add_background_signatures,
+        "exclude_signature_subgroups": exclude_signature_subgroups,
+        "export_probabilities_per_mutation": export_probabilities_per_mutation,
+        "sample_reconstruction_plots": sample_reconstruction_plots,
     }
 
     if make_metadata:
@@ -567,6 +633,9 @@ def spa_analyze(
         )
         sysdata.write("Pandas version: " + pd.__version__ + "\n")
         sysdata.write("Numpy version: " + np.__version__ + "\n")
+        sysdata.write("Scipy version: " + scipy.__version__ + "\n")
+        sysdata.write("Matplotlib version: " + matplotlib.__version__ + "\n")
+        sysdata.write("Joblib version: " + joblib.__version__ + "\n")
         record_parameters(sysdata, execution_parameters, start_time)
         sysdata.close()
         if input_warnings:
@@ -1230,6 +1299,14 @@ def spa_analyze(
             + " folder"
         )
         sysdata.close()
+        # each solution folder keeps the metadata of the run that wrote it
+        if devopts is None:
+            for directory in run_directories:
+                if os.path.isdir(directory):
+                    shutil.copyfile(
+                        os.path.join(output, "JOB_METADATA_SPA.txt"),
+                        os.path.join(directory, "JOB_METADATA_SPA.txt"),
+                    )
         print(
             "\n\n \nYour Job Is Successfully Completed! Thank You For Using SigProfilerAssignment.\n "
         )
