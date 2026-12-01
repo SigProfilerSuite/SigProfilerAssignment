@@ -17,6 +17,7 @@ from SigProfilerAssignment.single_sample import (
     constraints1,
     create_bounds,
     fit_signatures,
+    fit_signatures_pool,
     get_changed_background_sig_idx,
     parameterized_objective2_custom,
     remove_all_single_signatures,
@@ -196,6 +197,53 @@ class TestFitSignatures:
         W, _ = _cosmic(["SBS1", "SBS5"])
         _, error = fit_signatures(W, W @ np.array([100.0, 200.0]))
         assert error == pytest.approx(0.0, abs=1e-9)
+
+
+# ─── fit_signatures_pool ──────────────────────────────────────────────
+# Used by SigProfilerExtractor (one call per sample column in a process pool).
+
+class TestFitSignaturesPool:
+    def _genomes(self):
+        W, _ = _cosmic(["SBS1", "SBS5", "SBS13"])
+        H = np.array([[1000.0, 300.0, 800.0], [2000.0, 1500.0, 600.0], [500.0, 0.0, 1200.0]])
+        return W, np.round(W @ H)
+
+    def test_recovers_noise_free_mixture(self):
+        W, _ = _cosmic(["SBS1", "SBS5", "SBS13"])
+        genomes = W @ np.array([[1000.0], [2000.0], [500.0]])
+        exposures, _ = fit_signatures_pool(genomes, W, 0)
+        assert np.allclose(exposures, [1000, 2000, 500], atol=1)
+
+    def test_fits_the_column_given_by_index(self):
+        W, genomes = self._genomes()
+        exposures, _ = fit_signatures_pool(genomes, W, 1)
+        assert np.allclose(exposures, [300, 1500, 0], atol=2)
+
+    def test_conserves_mutation_burden(self):
+        W, genomes = self._genomes()
+        for col in range(genomes.shape[1]):
+            exposures, _ = fit_signatures_pool(genomes, W, col)
+            assert np.sum(exposures) == round(np.sum(genomes[:, col]))
+
+    def test_returns_integer_activities(self):
+        W, genomes = self._genomes()
+        exposures, _ = fit_signatures_pool(genomes, W, 2)
+        assert np.array_equal(exposures, np.round(exposures))
+
+    def test_same_error_as_fit_signatures(self):
+        # same NNLS fit as fit_signatures; only the integer rounding of the activities differs (by at most 1)
+        W, genomes = self._genomes()
+        for col in range(genomes.shape[1]):
+            pool_exp, pool_err = fit_signatures_pool(genomes, W, col)
+            exp, err = fit_signatures(W, genomes[:, col])
+            assert pool_err == pytest.approx(err)
+            assert np.max(np.abs(np.array(pool_exp) - np.array(exp))) <= 1
+
+    def test_cosine_metric_returns_similarity(self):
+        W, _ = _cosmic(["SBS1", "SBS5"])
+        genomes = W @ np.array([[100.0], [200.0]])
+        _, similarity = fit_signatures_pool(genomes, W, 0, metric="cosine")
+        assert similarity == pytest.approx(1.0)
 
 
 # ─── remove_all_single_signatures ──────────────────────────────────────────────

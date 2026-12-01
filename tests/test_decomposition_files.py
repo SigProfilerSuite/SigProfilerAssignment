@@ -20,6 +20,7 @@ import pytest
 
 import SigProfilerAssignment as spa
 from SigProfilerAssignment import Analyzer as Analyze
+from SigProfilerAssignment import decomposition as decomp
 
 REF_SBS96 = os.path.join(
     os.path.dirname(spa.__file__),
@@ -840,3 +841,131 @@ class TestDecomposeFit:
         acts = _activities(decompose_run, "Decompose_Solution", "Decompose_Solution")
         burden = inputs["samples"].sum()
         assert (acts.sum(axis=1) == burden.loc[acts.index]).all()
+
+
+# ─── spa_analyze called as SigProfilerExtractor does (devopts) ──────────────────────────────────────────────
+# SigProfilerExtractor (sigpro.py) calls spa_analyze with numpy arrays for samples and signatures, a
+# devopts dictionary (output folders, signature names, row labels, column names, stability texts, standard
+# errors) and denovo_refit_option + decompose_fit_option. The dictionary below mirrors the types it passes.
+
+def _extractor_call(output, samples_as_frame):
+    samples = _dummy_samples()
+    signatures = _dummy_denovo_signatures()
+    suggested = os.path.join(str(output), "SBS96", "Suggested_Solution")
+    denovo_dir = os.path.join(suggested, "SBS96_De-Novo_Solution")
+    decomposed_dir = os.path.join(suggested, "COSMIC_SBS96_Decomposed_Solution")
+    devopts = {
+        "denovo_outpath": denovo_dir,
+        "decompose_outpath": decomposed_dir,
+        "Assignment_outpath": decomposed_dir,
+        "signature_stabilities": ["Stability: 1.0", "Stability: 0.99"],
+        "signature_total_mutations": ["Total Mutations: 6,300", "Total Mutations: 3,600"],
+        "listOfSignatures": np.array(["SBS96A", "SBS96B"]),
+        "index": samples.index.values if samples_as_frame else pd.Series(samples.index),
+        "colnames": samples.columns.copy(),
+        "signature_stats": pd.DataFrame({"Stability": [1.0, 0.99], "Total Mutations": [6300, 3600]}),
+        "sequence": "genome",
+        "processSTE": np.full((96, 2), 1e-4),
+        "make_decomposition_plots": False,
+    }
+    with contextlib.redirect_stdout(io.StringIO()):
+        decomp.spa_analyze(
+            samples.copy() if samples_as_frame else samples.to_numpy(),
+            str(output),
+            signatures=signatures.to_numpy(),
+            genome_build="GRCh37",
+            cosmic_version=3.6,
+            exome=False,
+            verbose=False,
+            decompose_fit_option=True,
+            denovo_refit_option=True,
+            cosmic_fit_option=False,
+            export_probabilities=True,
+            devopts=devopts,
+            make_metadata=False,
+            volume=None,
+            cpu=1,
+        )
+    return {"output": str(output), "denovo": denovo_dir, "decomposed": decomposed_dir, "devopts": devopts}
+
+
+@pytest.fixture(scope="module", params=["array", "frame"])
+def extractor_run(request, tmp_path_factory):
+    out = tmp_path_factory.mktemp("extractor_" + request.param)
+    return _extractor_call(out, samples_as_frame=request.param == "frame")
+
+
+class TestExtractorCall:
+    DENOVO_EXPECTED = TestDenovoFit.EXPECTED
+
+    def test_denovo_refit_activities(self, extractor_run):
+        path = os.path.join(extractor_run["denovo"], "Activities", "SBS96_De-Novo_Activities_refit.txt")
+        _assert_close(pd.read_csv(path, sep="\t", index_col=0), self.DENOVO_EXPECTED)
+
+    def test_denovo_refit_uses_signature_names_from_devopts(self, extractor_run):
+        path = os.path.join(extractor_run["denovo"], "Activities", "SBS96_De-Novo_Activities_refit.txt")
+        acts = pd.read_csv(path, sep="\t", index_col=0)
+        assert list(acts.columns) == ["SBS96A", "SBS96B"]
+        assert list(acts.index) == ["S1", "S2", "S3"]
+
+    def test_decomposed_activities(self, extractor_run):
+        path = os.path.join(extractor_run["decomposed"], "Activities", "COSMIC_SBS96_Activities.txt")
+        _assert_close(pd.read_csv(path, sep="\t", index_col=0), MIXTURES)
+
+    def test_activities_conserve_mutation_burden(self, extractor_run):
+        burden = _dummy_samples().sum()
+        for path in (
+            os.path.join(extractor_run["denovo"], "Activities", "SBS96_De-Novo_Activities_refit.txt"),
+            os.path.join(extractor_run["decomposed"], "Activities", "COSMIC_SBS96_Activities.txt"),
+        ):
+            acts = pd.read_csv(path, sep="\t", index_col=0)
+            assert (acts.sum(axis=1) == burden.loc[acts.index]).all(), path
+
+    def test_writes_denovo_refit_files(self, extractor_run):
+        for rel in (
+            "Signatures/SBS96_De-Novo_Signatures.txt",
+            "Signatures/SBS96_De-Novo_Signatures_SEM_Error.txt",
+            "Activities/De_Novo_MutationType_Probabilities_refit.txt",
+            "Solution_Stats/SBS96_De-Novo_Samples_Stats_refit.txt",
+            "Solution_Stats/SBS96_De-Novo_refit_Signature_Assignment_log.txt",
+        ):
+            assert os.path.isfile(os.path.join(extractor_run["denovo"], rel)), rel
+
+    def test_writes_decomposed_files(self, extractor_run):
+        for rel in (
+            "De_Novo_map_to_COSMIC_SBS96.csv",
+            "Signatures/COSMIC_SBS96_Signatures.txt",
+            "Activities/De_Novo_MutationType_Probabilities.txt",
+            "Solution_Stats/COSMIC_SBS96_Samples_Stats.txt",
+            "Solution_Stats/Cosmic_SBS96_Decomposition_Log.txt",
+        ):
+            assert os.path.isfile(os.path.join(extractor_run["decomposed"], rel)), rel
+
+    def test_outputs_only_in_devopts_folders(self, extractor_run):
+        # no default solution folders and no SPA metadata file (make_metadata=False)
+        assert sorted(os.listdir(extractor_run["output"])) == ["SBS96"]
+
+    def test_denovo_refit_always_draws_activity_and_signature_plots(self, extractor_run):
+        # the de novo refit stage does not receive make_plots and uses its default (True)
+        for rel in (
+            "Activities/SBS96_De-Novo_Activity_Plots_refit.pdf",
+            "Activities/SBS96_De-Novo_TMB_plot_refit.pdf",
+            "Signatures/SBS_96_plots_SBS96_De-Novo.pdf",
+        ):
+            assert os.path.getsize(os.path.join(extractor_run["denovo"], rel)) > 0, rel
+
+    def test_no_decomposition_plots_when_disabled_in_devopts(self, extractor_run):
+        names = [f for _, _, files in os.walk(extractor_run["decomposed"]) for f in files]
+        assert not [f for f in names if "Decomposition_Plots" in f]
+
+    def test_standard_errors_written_from_devopts(self, extractor_run):
+        path = os.path.join(extractor_run["denovo"], "Signatures", "SBS96_De-Novo_Signatures_SEM_Error.txt")
+        sem = pd.read_csv(path, sep="\t", index_col=0)
+        assert list(sem.columns) == ["SBS96A", "SBS96B"]
+        assert list(sem.index) == list(_dummy_samples().index)
+        assert np.allclose(sem.to_numpy(), extractor_run["devopts"]["processSTE"])
+
+    def test_denovo_signatures_written_unchanged(self, extractor_run):
+        path = os.path.join(extractor_run["denovo"], "Signatures", "SBS96_De-Novo_Signatures.txt")
+        written = pd.read_csv(path, sep="\t", index_col=0)
+        assert np.allclose(written.to_numpy(), _dummy_denovo_signatures().to_numpy(), atol=1e-8)
