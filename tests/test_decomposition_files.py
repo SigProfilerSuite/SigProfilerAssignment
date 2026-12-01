@@ -969,3 +969,175 @@ class TestExtractorCall:
         path = os.path.join(extractor_run["denovo"], "Signatures", "SBS96_De-Novo_Signatures.txt")
         written = pd.read_csv(path, sep="\t", index_col=0)
         assert np.allclose(written.to_numpy(), _dummy_denovo_signatures().to_numpy(), atol=1e-8)
+
+
+# ─── run options that need no genome reference ──────────────────────────────────────────────
+
+def _assignment_activities(output):
+    return _activities(output, "Assignment_Solution", "Assignment_Solution")
+
+
+def _assignment_log(output):
+    path = os.path.join(output, "Assignment_Solution", "Solution_Stats",
+                        "Assignment_Solution_Signature_Assignment_log.txt")
+    with open(path) as fh:
+        return fh.read()
+
+
+class TestRunOptions:
+    def test_verbose_prints_compositions(self, inputs, tmp_path):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            Analyze.cosmic_fit(samples=inputs["samples_path"], output=str(tmp_path), make_plots=False,
+                               cpu=1, verbose=True)
+        text = buf.getvalue()
+        for header in ("Sample 1", "Initial Composition", "Composition After Initial Remove",
+                       "Composition After Add-Remove"):
+            assert header in text, header
+
+    def test_verbose_does_not_change_results(self, inputs, cosmic_run, tmp_path):
+        _run(Analyze.cosmic_fit, tmp_path, samples=inputs["samples_path"], verbose=True)
+        assert _assignment_activities(tmp_path).equals(_assignment_activities(cosmic_run))
+        assert _assignment_log(tmp_path) == _assignment_log(cosmic_run)
+
+    def test_parallel_run_gives_same_results(self, inputs, cosmic_run, tmp_path):
+        with contextlib.redirect_stdout(io.StringIO()):
+            Analyze.cosmic_fit(samples=inputs["samples_path"], output=str(tmp_path), make_plots=False,
+                               export_probabilities=True, cpu=2)
+        assert _assignment_activities(tmp_path).equals(_assignment_activities(cosmic_run))
+
+
+class TestExcludeSignatureSubgroups:
+    @pytest.fixture(scope="class")
+    def excluded_run(self, inputs, tmp_path_factory):
+        out = tmp_path_factory.mktemp("excluded")
+        return _run(Analyze.cosmic_fit, out, samples=inputs["samples_path"],
+                    exclude_signature_subgroups=["HR_deficiency_signatures", "APOBEC_signatures"])
+
+    def test_excluded_signatures_not_in_reference(self, excluded_run):
+        path = os.path.join(excluded_run, "Assignment_Solution", "Signatures",
+                            "Assignment_Solution_Signatures.txt")
+        names = set(pd.read_csv(path, sep="\t", index_col=0).columns)
+        assert names.isdisjoint({"SBS2", "SBS3", "SBS13"})
+        assert {"SBS1", "SBS5"} <= names
+
+    def test_excluded_signatures_not_assigned(self, excluded_run):
+        acts = _assignment_activities(excluded_run)
+        assert acts.columns.intersection(["SBS2", "SBS3", "SBS13"]).empty
+
+    def test_samples_without_excluded_signatures_unchanged(self, excluded_run, cosmic_run):
+        # S2 is SBS1 + SBS5 only
+        acts = _assignment_activities(excluded_run).loc["S2"]
+        base = _assignment_activities(cosmic_run).loc["S2"]
+        assert acts[acts != 0].equals(base[base != 0])
+
+    def test_activities_conserve_mutation_burden(self, excluded_run, inputs):
+        acts = _assignment_activities(excluded_run)
+        assert (acts.sum(axis=1) == inputs["samples"].sum().loc[acts.index]).all()
+
+    def test_unknown_subgroup_is_ignored(self, inputs, cosmic_run, tmp_path):
+        _run(Analyze.cosmic_fit, tmp_path, samples=inputs["samples_path"],
+             exclude_signature_subgroups=["Not_a_subgroup"])
+        assert _assignment_activities(tmp_path).equals(_assignment_activities(cosmic_run))
+
+    def test_non_list_raises(self, inputs, tmp_path):
+        with pytest.raises(ValueError, match="exclude_signature_subgroups input should be a list"):
+            _run(Analyze.cosmic_fit, tmp_path, samples=inputs["samples_path"],
+                 exclude_signature_subgroups="APOBEC_signatures")
+
+
+class TestMouseGenome:
+    REF_MM10 = os.path.join(
+        os.path.dirname(spa.__file__),
+        "data", "Reference_Signatures", "mm10", "COSMIC_v3.6_SBS_mm10.txt",
+    )
+
+    @pytest.fixture(scope="class")
+    def mouse_run(self, tmp_path_factory):
+        d = tmp_path_factory.mktemp("mm10")
+        ref = pd.read_csv(self.REF_MM10, sep="\t", index_col=0)
+        cols = {name: np.round(sum(n * ref[sig] for sig, n in mix.items())).astype(int)
+                for name, mix in MIXTURES.items()}
+        samples = pd.DataFrame(cols, index=ref.index)
+        samples.index.name = "MutationType"
+        path = d / "samples_mm10.txt"
+        samples.to_csv(path, sep="\t")
+        return _run(Analyze.cosmic_fit, d / "out", samples=str(path), genome_build="mm10")
+
+    def test_recovers_mixtures_with_mouse_reference(self, mouse_run):
+        _assert_close(_assignment_activities(mouse_run), MIXTURES)
+
+    def test_records_mouse_reference(self, mouse_run):
+        with open(os.path.join(mouse_run, "JOB_METADATA_SPA.txt")) as fh:
+            assert "Reference signatures: COSMIC_v3.6_SBS_mm10.txt" in fh.read()
+
+
+# ─── copy-number segment input (input_type="seg:<format>") ──────────────────────────────────────────────
+
+# Dummy ASCAT segments (no real data): (nMajor, nMinor, size in bp), repeated on 4 chromosomes.
+ASCAT_SEGMENTS = {
+    "A": [(1, 1, 5e4), (2, 1, 2e6), (3, 0, 2e7), (2, 2, 5e5), (4, 2, 8e6), (1, 0, 3e6)],
+    "B": [(2, 0, 4e7), (5, 3, 1e6), (2, 1, 2e5), (1, 1, 6e7), (3, 1, 2e6), (9, 2, 5e5)],
+}
+
+
+def _dummy_ascat(path):
+    rows = []
+    for sample, segments in ASCAT_SEGMENTS.items():
+        pos = 1
+        for chrom in range(1, 5):
+            for n_major, n_minor, size in segments:
+                rows.append((sample, str(chrom), int(pos), int(pos + size - 1), n_major, n_minor))
+                pos += size
+    pd.DataFrame(rows, columns=["sample", "chr", "startpos", "endpos", "nMajor", "nMinor"]).to_csv(
+        path, sep="\t", index=False)
+
+
+class TestSegmentInput:
+    @pytest.fixture(scope="class")
+    def seg_run(self, tmp_path_factory):
+        d = tmp_path_factory.mktemp("seg")
+        (d / "input").mkdir()
+        seg = d / "input" / "segments.tsv"
+        _dummy_ascat(seg)
+        out = _run(Analyze.cosmic_fit, d / "out", samples=str(seg), input_type="seg:ASCAT")
+        return {"dir": d, "seg": seg, "out": out}
+
+    def test_one_mutation_per_segment(self, seg_run):
+        acts = _assignment_activities(seg_run["out"])
+        assert sorted(acts.index) == ["A", "B"]
+        assert (acts.sum(axis=1) == 4 * len(ASCAT_SEGMENTS["A"])).all()
+
+    def test_uses_copy_number_reference(self, seg_run):
+        acts = _assignment_activities(seg_run["out"])
+        assert all(name.startswith("CN") for name in acts.columns)
+        with open(os.path.join(seg_run["out"], "JOB_METADATA_SPA.txt")) as fh:
+            assert "Reference signatures: COSMIC_v3.6_CN_GRCh37.txt" in fh.read()
+
+    def test_writes_cnv48_matrix_next_to_input(self, seg_run):
+        # current behaviour: the intermediate matrix goes to the input folder, named after the format
+        assert sorted(os.listdir(seg_run["dir"] / "input")) == ["ASCAT.CNV48.matrix.tsv", "segments.tsv"]
+
+    def test_same_activities_as_the_generated_matrix(self, seg_run, tmp_path):
+        matrix = str(seg_run["dir"] / "input" / "ASCAT.CNV48.matrix.tsv")
+        _run(Analyze.cosmic_fit, tmp_path, samples=matrix)
+        assert _assignment_activities(tmp_path).equals(_assignment_activities(seg_run["out"]))
+
+
+# ─── get_storage_dir ──────────────────────────────────────────────
+
+class TestGetStorageDir:
+    def test_none_without_volume_or_environment(self, monkeypatch):
+        monkeypatch.delenv("SIGPROFILERASSIGNMENT_VOLUME", raising=False)
+        assert decomp.get_storage_dir() is None
+
+    def test_volume_is_created_and_resolved(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("SIGPROFILERASSIGNMENT_VOLUME", raising=False)
+        target = tmp_path / "a" / "b"
+        assert decomp.get_storage_dir(str(target)) == str(target.resolve())
+        assert target.is_dir()
+
+    def test_environment_variable_takes_precedence(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("SIGPROFILERASSIGNMENT_VOLUME", str(tmp_path / "env"))
+        assert decomp.get_storage_dir(str(tmp_path / "param")) == str((tmp_path / "env").resolve())
+        assert not (tmp_path / "param").exists()
