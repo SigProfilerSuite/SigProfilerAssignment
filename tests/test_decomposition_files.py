@@ -13,6 +13,8 @@ Run with: pytest tests/test_decomposition_files.py -v
 import contextlib
 import io
 import os
+import subprocess
+import sys
 
 import numpy as np
 import pandas as pd
@@ -1141,3 +1143,78 @@ class TestGetStorageDir:
         monkeypatch.setenv("SIGPROFILERASSIGNMENT_VOLUME", str(tmp_path / "env"))
         assert decomp.get_storage_dir(str(tmp_path / "param")) == str((tmp_path / "env").resolve())
         assert not (tmp_path / "param").exists()
+
+
+# ─── import side effects ──────────────────────────────────────────────
+
+class TestImportSideEffects:
+    def test_package_import_keeps_backend_and_warning_filters(self, tmp_path):
+        # run in a fresh interpreter: the test session has already imported matplotlib and SPA
+        code = (
+            "import warnings, matplotlib\n"
+            "before = (matplotlib.get_backend(), list(warnings.filters))\n"
+            "import SigProfilerAssignment\n"
+            "after = (matplotlib.get_backend(), list(warnings.filters))\n"
+            "print(before == after, before[0], after[0])\n"
+        )
+        env = dict(os.environ, MPLBACKEND="svg")
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                                env=env, cwd=str(tmp_path), check=True)
+        assert result.stdout.split() == ["True", "svg", "svg"]
+
+
+# ─── running twice into the same output folder ──────────────────────────────────────────────
+
+class TestRerunSameOutput:
+    @pytest.fixture(scope="class")
+    def rerun(self, inputs, tmp_path_factory):
+        d = tmp_path_factory.mktemp("rerun")
+        second = d / "second_samples.txt"
+        inputs["samples"][["S2"]].rename(columns={"S2": "Z"}).to_csv(second, sep="\t")
+        out = d / "out"
+        _run(Analyze.cosmic_fit, out, samples=inputs["samples_path"])
+        _run(Analyze.cosmic_fit, out, samples=str(second))
+        return {"out": out, "second": str(second)}
+
+    def test_activities_replaced(self, rerun):
+        acts = _assignment_activities(rerun["out"])
+        assert list(acts.index) == ["Z"]
+
+    def test_assignment_log_replaced(self, rerun):
+        assert _assignment_log(rerun["out"]).count("################ Sample") == 1
+
+    def test_metadata_replaced(self, rerun):
+        with open(os.path.join(rerun["out"], "JOB_METADATA_SPA.txt")) as fh:
+            text = fh.read()
+        assert text.count("THIS FILE CONTAINS THE METADATA ABOUT SYSTEM AND RUNTIME") == 1
+        assert "samples: " + rerun["second"] in text
+
+
+# ─── signature assignment log ──────────────────────────────────────────────
+
+SAMPLE_LOG_SECTIONS = (
+    "Initial Composition",
+    "Composition After Initial Remove",
+    "Performing Add-Remove Step",
+    "Composition After Add-Remove",
+)
+
+
+class TestAssignmentLog:
+    def test_one_block_per_sample_in_order(self, cosmic_run):
+        log = _assignment_log(cosmic_run)
+        starts = [log.index("################ Sample {} ####".format(i)) for i in (1, 2, 3)]
+        assert starts == sorted(starts)
+        blocks = [log[a:b] for a, b in zip(starts, starts[1:] + [len(log)])]
+        for block in blocks:
+            positions = [block.index(section) for section in SAMPLE_LOG_SECTIONS]
+            assert positions == sorted(positions)
+
+    def test_parallel_run_logs_every_sample_once(self, inputs, tmp_path):
+        with contextlib.redirect_stdout(io.StringIO()):
+            Analyze.cosmic_fit(samples=inputs["samples_path"], output=str(tmp_path), make_plots=False, cpu=2)
+        log = _assignment_log(tmp_path)
+        for i in (1, 2, 3):
+            assert log.count("################ Sample {} ####".format(i)) == 1
+        for section in SAMPLE_LOG_SECTIONS:
+            assert log.count(section) == 3, section
