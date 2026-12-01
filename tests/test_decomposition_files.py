@@ -1218,3 +1218,149 @@ class TestAssignmentLog:
             assert log.count("################ Sample {} ####".format(i)) == 1
         for section in SAMPLE_LOG_SECTIONS:
             assert log.count(section) == 3, section
+
+
+# ─── exact activities for the other contexts, genome builds and exome references ──────────────────────────────────────────────
+# Dummy samples are noise-free mixtures of three packaged COSMIC v3.6 signatures with the counts in
+# CONTEXT_MIX; the de novo signatures are 0.6 * first + 0.4 * second, and the third signature alone.
+# Expected activities were obtained with the current code and are compared within +-TOLERANCE.
+
+REFERENCE_DIR = os.path.join(os.path.dirname(spa.__file__), "data", "Reference_Signatures")
+CONTEXT_MIX = {"S1": (1000, 2000, 500), "S2": (300, 1500, 0), "S3": (800, 600, 1200)}
+
+
+def _context_inputs(directory, reference, names, label):
+    ref = pd.read_csv(os.path.join(REFERENCE_DIR, reference), sep="\t", index_col=0)
+    samples = pd.DataFrame(
+        {s: np.round(sum(n * ref[sig] for n, sig in zip(counts, names))).astype(int)
+         for s, counts in CONTEXT_MIX.items()},
+        index=ref.index,
+    )
+    samples.index.name = "MutationType"
+    denovo = pd.DataFrame({label + "A": 0.6 * ref[names[0]] + 0.4 * ref[names[1]], label + "B": ref[names[2]]},
+                          index=ref.index)
+    denovo.index.name = "MutationType"
+    samples_path, denovo_path = directory / "samples.txt", directory / "denovo.txt"
+    samples.to_csv(samples_path, sep="\t")
+    denovo.to_csv(denovo_path, sep="\t")
+    return samples, str(samples_path), str(denovo_path)
+
+
+CONTEXT_CASES = {
+    "DBS78": {
+        "reference": "GRCh37/COSMIC_v3.6_DBS_GRCh37.txt", "names": ["DBS2", "DBS4", "DBS11"],
+        "genome_build": "GRCh37",
+        "cosmic": {"S1": {"DBS2": 1000, "DBS4": 2000, "DBS11": 500}, "S2": {"DBS2": 299, "DBS4": 1497},
+                   "S3": {"DBS2": 800, "DBS4": 600, "DBS11": 1199}},
+        "denovo": {"S1": {"DBS78A": 2861, "DBS78B": 639}, "S2": {"DBS78A": 1796},
+                   "S3": {"DBS78A": 1382, "DBS78B": 1217}},
+        "mapping": ("Signature DBS2 (60.00%) & Signature DBS4 (40.00%)", "Signature DBS11 (100.00%)"),
+    },
+    "ID83": {
+        "reference": "GRCh37/COSMIC_v3.6_ID_GRCh37.txt", "names": ["ID1", "ID2", "ID8"],
+        "genome_build": "GRCh37",
+        "cosmic": {"S1": {"ID1": 998, "ID2": 1998, "ID8": 500}, "S2": {"ID1": 300, "ID2": 1499},
+                   "S3": {"ID1": 799, "ID2": 600, "ID8": 1197}},
+        "denovo": {"S1": {"ID83A": 2929, "ID83B": 567}, "S2": {"ID83A": 1799},
+                   "S3": {"ID83A": 1389, "ID83B": 1207}},
+        "mapping": ("Signature ID1 (60.00%) & Signature ID2 (40.00%)", "Signature ID8 (100.00%)"),
+    },
+    "CNV48": {
+        "reference": "GRCh37/COSMIC_v3.6_CN_GRCh37.txt", "names": ["CN1", "CN9", "CN20"],
+        "genome_build": "GRCh37",
+        "cosmic": {"S1": {"CN1": 1000, "CN9": 2000, "CN20": 500}, "S2": {"CN1": 300, "CN9": 1503},
+                   "S3": {"CN1": 800, "CN9": 600, "CN20": 1198}},
+        "denovo": {"S1": {"CNV48A": 2662, "CNV48B": 838}, "S2": {"CNV48A": 1543, "CNV48B": 260},
+                   "S3": {"CNV48A": 1374, "CNV48B": 1224}},
+        "mapping": ("Signature CN1 (60.00%) & Signature CN9 (40.00%)", "Signature CN20 (100.00%)"),
+    },
+    "SV32": {
+        "reference": "GRCh38/COSMIC_v3.6_SV_GRCh38.txt", "names": ["SV2", "SV4", "SV6"],
+        "genome_build": "GRCh38",
+        "cosmic": {"S1": {"SV2": 1002, "SV4": 2000, "SV6": 500}, "S2": {"SV2": 299, "SV4": 1498},
+                   "S3": {"SV2": 800, "SV4": 600, "SV6": 1198}},
+        "denovo": {"S1": {"SV32A": 2980, "SV32B": 522}, "S2": {"SV32A": 1797},
+                   "S3": {"SV32A": 1401, "SV32B": 1197}},
+        "mapping": ("Signature SV2 (60.00%) & Signature SV4 (40.00%)", "Signature SV6 (100.00%)"),
+    },
+}
+
+
+@pytest.fixture(scope="module", params=sorted(CONTEXT_CASES))
+def context_runs(request, tmp_path_factory):
+    label = request.param
+    case = CONTEXT_CASES[label]
+    d = tmp_path_factory.mktemp("context_" + label)
+    samples, samples_path, denovo_path = _context_inputs(d, case["reference"], case["names"], label)
+    common = {"samples": samples_path, "genome_build": case["genome_build"]}
+    _run(Analyze.cosmic_fit, d / "cosmic", **common)
+    _run(Analyze.denovo_fit, d / "denovo", signatures=denovo_path, **common)
+    _run(Analyze.decompose_fit, d / "decompose", signatures=denovo_path, **common)
+    return {"label": label, "case": case, "dir": d, "samples": samples}
+
+
+class TestOtherContexts:
+    def test_cosmic_fit_activities(self, context_runs):
+        acts = _assignment_activities(context_runs["dir"] / "cosmic")
+        _assert_close(acts, context_runs["case"]["cosmic"])
+
+    def test_denovo_fit_activities(self, context_runs):
+        acts = _activities(context_runs["dir"] / "denovo", "De_Novo_Solution", "De_Novo")
+        _assert_close(acts, context_runs["case"]["denovo"])
+
+    def test_decompose_fit_activities(self, context_runs):
+        acts = _activities(context_runs["dir"] / "decompose", "Decompose_Solution", "Decompose_Solution")
+        _assert_close(acts, context_runs["case"]["cosmic"])
+
+    def test_decomposition_mapping(self, context_runs):
+        label = context_runs["label"]
+        path = os.path.join(context_runs["dir"] / "decompose", "Decompose_Solution",
+                            "De_Novo_map_to_COSMIC_{}.csv".format(label))
+        table = pd.read_csv(path, skipinitialspace=True)
+        mapping = dict(zip(table.iloc[:, 0], table.iloc[:, 1]))
+        size = label[-2:]  # number of contexts
+        first, second = context_runs["case"]["mapping"]
+        assert mapping["Signature {}-{}A".format(size, label)] == first
+        assert mapping["Signature {}-{}B".format(size, label)] == second
+
+    def test_activities_conserve_mutation_burden(self, context_runs):
+        burden = context_runs["samples"].sum()
+        for acts in (
+            _assignment_activities(context_runs["dir"] / "cosmic"),
+            _activities(context_runs["dir"] / "denovo", "De_Novo_Solution", "De_Novo"),
+            _activities(context_runs["dir"] / "decompose", "Decompose_Solution", "Decompose_Solution"),
+        ):
+            assert (acts.sum(axis=1) == burden.loc[acts.index]).all()
+
+
+REFERENCE_CASES = {
+    "SBS96 exome": {
+        "reference": "GRCh37/COSMIC_v3.6_SBS_GRCh37_exome.txt", "names": ["SBS1", "SBS5", "SBS13"],
+        "options": {"exome": True},
+        "expected": {"S1": {"SBS1": 1000, "SBS5": 2000, "SBS13": 500}, "S2": {"SBS1": 301, "SBS5": 1495},
+                     "S3": {"SBS1": 801, "SBS5": 603, "SBS13": 1200}},
+    },
+    "SBS96 GRCh38": {
+        "reference": "GRCh38/COSMIC_v3.6_SBS_GRCh38.txt", "names": ["SBS1", "SBS5", "SBS13"],
+        "options": {"genome_build": "GRCh38"},
+        "expected": {"S1": {"SBS1": 1000, "SBS5": 1997, "SBS13": 500}, "S2": {"SBS1": 301, "SBS5": 1497},
+                     "S3": {"SBS1": 801, "SBS5": 600, "SBS13": 1199}},
+    },
+    "DBS78 GRCh38 exome": {
+        "reference": "GRCh38/COSMIC_v3.6_DBS_GRCh38_exome.txt", "names": ["DBS2", "DBS4", "DBS11"],
+        "options": {"genome_build": "GRCh38", "exome": True},
+        "expected": {"S1": {"DBS2": 1000, "DBS4": 1999, "DBS11": 500}, "S2": {"DBS2": 300, "DBS4": 1500},
+                     "S3": {"DBS2": 799, "DBS4": 600, "DBS11": 1200}},
+    },
+}
+
+
+class TestReferenceVariants:
+    @pytest.mark.parametrize("case", sorted(REFERENCE_CASES))
+    def test_cosmic_fit_uses_the_matching_reference(self, case, tmp_path):
+        spec = REFERENCE_CASES[case]
+        _, samples_path, _ = _context_inputs(tmp_path, spec["reference"], spec["names"], "X")
+        out = _run(Analyze.cosmic_fit, tmp_path / "out", samples=samples_path, **spec["options"])
+        _assert_close(_assignment_activities(out), spec["expected"])
+        with open(os.path.join(out, "JOB_METADATA_SPA.txt")) as fh:
+            assert "Reference signatures: " + os.path.basename(spec["reference"]) in fh.read()
