@@ -1387,3 +1387,36 @@ class TestExtractorSignatureStats:
         assert len(denovo) == 1
         assert denovo[0]["custom_text_upper"] == run["devopts"]["signature_stabilities"]
         assert denovo[0]["custom_text_middle"] == run["devopts"]["signature_total_mutations"]
+
+
+class TestParallelAssignmentLog:
+    # 40 noise-free dummy samples: random mixtures (fixed seed) of six packaged COSMIC signatures
+    @pytest.fixture(scope="class")
+    def many_samples(self, tmp_path_factory):
+        d = tmp_path_factory.mktemp("many_samples")
+        ref = _cosmic()
+        names = ["SBS1", "SBS5", "SBS13", "SBS2", "SBS18", "SBS40a"]
+        weights = np.random.default_rng(3).integers(0, 1500, size=(len(names), 40))
+        samples = pd.DataFrame(np.round(ref[names].to_numpy() @ weights).astype(int), index=ref.index,
+                               columns=["S{:02d}".format(i) for i in range(40)])
+        samples.index.name = "MutationType"
+        path = d / "samples.txt"
+        samples.to_csv(path, sep="\t")
+        return str(path)
+
+    def _fit(self, samples, output, cpu):
+        with contextlib.redirect_stdout(io.StringIO()):
+            Analyze.cosmic_fit(samples=samples, output=str(output), make_plots=False, cpu=cpu)
+        return output
+
+    def test_parallel_log_identical_to_sequential(self, many_samples, tmp_path):
+        sequential = self._fit(many_samples, tmp_path / "cpu1", 1)
+        parallel = self._fit(many_samples, tmp_path / "cpu4", 4)
+        assert _assignment_log(parallel) == _assignment_log(sequential)
+
+    def test_no_temporary_files_left(self, many_samples, tmp_path):
+        out = self._fit(many_samples, tmp_path, 4)
+        assert sorted(os.listdir(out / "Assignment_Solution" / "Solution_Stats")) == [
+            "Assignment_Solution_Samples_Stats.txt",
+            "Assignment_Solution_Signature_Assignment_log.txt",
+        ]

@@ -7,8 +7,10 @@ Created on Nov 16 2021
 """
 
 import os
+import shutil
 import sys
 import string
+import tempfile
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -953,7 +955,7 @@ def report_add_remove_failure(message, layer_directory, solution_prefix):
 
 
 def process_sample(args):
-    # (r, denovo_exposureAvg, attribution, allsigids, background_sigs, processAvg, allgenomes, layer_directory, solution_prefix, verbose, pcawg_rule, initial_remove_penalty, add_penalty, remove_penalty, check_rule_negatives, check_rule_penalty, connected_sigs) = args
+    # sample_log: this sample's own log file; make_final_solution merges the files in sample order
     (
         r,
         denovo_exposureAvg,
@@ -962,8 +964,7 @@ def process_sample(args):
         background_sigs,
         processAvg,
         allgenomes,
-        layer_directory,
-        solution_prefix,
+        sample_log,
         verbose,
         pcawg_rule,
         initial_remove_penalty,
@@ -980,13 +981,7 @@ def process_sample(args):
             + " #################"
         )
 
-    lognote = open(
-        layer_directory
-        + "/Solution_Stats/"
-        + solution_prefix
-        + "_Signature_Assignment_log.txt",
-        "a",
-    )
+    lognote = open(sample_log, "a")
     lognote.write(
         "\n\n\n\n\n                    ################ Sample "
         + str(r + 1)
@@ -1141,10 +1136,7 @@ def process_sample(args):
                 check_rule_negatives=check_rule_negatives,
                 checkrule_penalty=check_rule_penalty,
                 connected_sigs=connected_sigs,
-                directory=layer_directory
-                + "/Solution_Stats/"
-                + solution_prefix
-                + "_Signature_Assignment_log.txt",
+                directory=sample_log,
                 verbose=False,
             )
 
@@ -1154,13 +1146,7 @@ def process_sample(args):
                 )
                 print(exposureAvg[:, r])
                 print("L2%: ", L2dist)
-            lognote = open(
-                layer_directory
-                + "/Solution_Stats/"
-                + solution_prefix
-                + "_Signature_Assignment_log.txt",
-                "a",
-            )
+            lognote = open(sample_log, "a")
             lognote.write(
                 "####################################### Composition After Add-Remove #######################################\n"
             )
@@ -1278,6 +1264,18 @@ def make_final_solution(
     if cosmic_sigs:
         denovo_exposureAvg = denovo_exposureAvg.T
 
+    # each sample writes its own log file and the files are appended to the assignment log in sample
+    # order after the parallel step, so parallel workers never write to the shared log at the same time
+    assignment_log = os.path.join(
+        layer_directory, "Solution_Stats", solution_prefix + "_Signature_Assignment_log.txt"
+    )
+    sample_log_dir = tempfile.mkdtemp(
+        prefix="sample_logs_", dir=os.path.join(layer_directory, "Solution_Stats")
+    )
+    sample_logs = [
+        os.path.join(sample_log_dir, "{}.txt".format(r)) for r in range(allgenomes.shape[1])
+    ]
+
     inputs = [
         (
             r,
@@ -1287,8 +1285,7 @@ def make_final_solution(
             background_sigs,
             processAvg,
             allgenomes,
-            layer_directory,
-            solution_prefix,
+            sample_logs[r],
             verbose,
             pcawg_rule,
             initial_remove_penalty,
@@ -1310,21 +1307,23 @@ def make_final_solution(
         njobs = min(cpu, allgenomes.shape[1])
     # njobs=64
     # batchs= n_samples // njobs
-    results = Parallel(n_jobs=njobs, mmap_mode="r", verbose=5, batch_size="auto")(
-        delayed(process_sample)(input) for input in inputs
-    )
+    try:
+        results = Parallel(n_jobs=njobs, mmap_mode="r", verbose=5, batch_size="auto")(
+            delayed(process_sample)(input) for input in inputs
+        )
 
-    # Store the results in exposureAvg
-    exposureAvg = np.zeros([processAvg.shape[1], allgenomes.shape[1]])
-    for r, (result, add_remove_error) in enumerate(results):
-        exposureAvg[:, r] = result
-        if add_remove_error is not None:
-            report_add_remove_failure(
-                add_remove_failure_message(allcolnames[r], add_remove_error), layer_directory, solution_prefix
-            )
-    else:
-        # Handle the non-cosmic_sigs case as needed
-        pass
+        # Store the results in exposureAvg; merge each sample's log, then its warning if any
+        exposureAvg = np.zeros([processAvg.shape[1], allgenomes.shape[1]])
+        for r, (result, add_remove_error) in enumerate(results):
+            exposureAvg[:, r] = result
+            with open(sample_logs[r]) as part, open(assignment_log, "a") as lognote:
+                lognote.write(part.read())
+            if add_remove_error is not None:
+                report_add_remove_failure(
+                    add_remove_failure_message(allcolnames[r], add_remove_error), layer_directory, solution_prefix
+                )
+    finally:
+        shutil.rmtree(sample_log_dir, ignore_errors=True)
 
     processAvg = pd.DataFrame(processAvg.astype(float))
     # Convert index to pandas Index to handle StringArray compatibility in Python 3.12+
