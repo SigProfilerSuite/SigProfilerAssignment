@@ -109,3 +109,35 @@ class TestOtherContextPlots:
         assert _pages(solution / "Signatures" / signatures) == 3
         assert _pages(solution / "Activities" / "Decompose_Solution_Activity_Plots.pdf") == 1
         assert _pages(solution / "Activities" / "Decompose_Solution_TMB_plot.pdf") == 1
+
+
+# ─── sample reconstruction plots (cosmic_fit, SBS96) ──────────────────────────────────────────────
+
+class TestSampleReconstructionPlots:
+    SAMPLES = ["S1", "S2", "S3"]
+
+    def _run(self, sbs96_inputs, volume, output, kind):
+        _plot_run(Analyze.cosmic_fit, output, volume, samples=sbs96_inputs["samples"],
+                  sample_reconstruction_plots=kind)
+        return output / "Assignment_Solution" / "Activities" / "SampleReconstruction"
+
+    def test_pdf(self, sbs96_inputs, volume, tmp_path):
+        folder = self._run(sbs96_inputs, volume, tmp_path, "pdf")
+        assert _pages(folder / "Reconstructed_Sample_Plots_96.pdf") == len(self.SAMPLES)
+        assert not (folder / "WebPNGs").exists()
+
+    def test_png(self, sbs96_inputs, volume, tmp_path):
+        folder = self._run(sbs96_inputs, volume, tmp_path, "png")
+        assert sorted(os.listdir(folder / "WebPNGs")) == [s + ".png" for s in self.SAMPLES]
+        assert not (folder / "Reconstructed_Sample_Plots_96.pdf").exists()
+
+    def test_both(self, sbs96_inputs, volume, tmp_path):
+        folder = self._run(sbs96_inputs, volume, tmp_path, "both")
+        assert _pages(folder / "Reconstructed_Sample_Plots_96.pdf") == len(self.SAMPLES)
+        for sample in self.SAMPLES:
+            assert os.path.getsize(folder / "WebPNGs" / (sample + ".png")) > 0
+
+    def test_run_completes(self, sbs96_inputs, volume, tmp_path):
+        self._run(sbs96_inputs, volume, tmp_path, "pdf")
+        with open(tmp_path / "JOB_METADATA_SPA.txt") as fh:
+            assert "Assignment of mutational signatures completed successfully!" in fh.read()

@@ -118,14 +118,15 @@ def generate_sample_reconstruction(
         basis_names = (
             subset[subset["Samples"].str.contains(sample_name)].columns[1:].tolist()
         )
-        recon_tmb = subset.select_dtypes(include=["number"]).sum(axis=1)
+        # subset has one row: take scalars (pandas >= 3 does not convert a Series with int())
+        recon_tmb = subset.select_dtypes(include=["number"]).sum(axis=1).iloc[0]
         weights = []
         for i in range(len(basis_names)):
             weights.append(
                 str(
                     float(
                         "{0:.6f}".format(
-                            100 * int(subset[basis_names[i]]) / int(recon_tmb)
+                            100 * int(subset[basis_names[i]].iloc[0]) / int(recon_tmb)
                         )
                     )
                 )
