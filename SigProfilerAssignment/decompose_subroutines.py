@@ -1509,18 +1509,11 @@ def make_final_solution(
         except:
             pass
     if refit_denovo_signatures:
-        try:
-            # Convert allsigids to list to handle StringArray compatibility in Python 3.12+
-            if isinstance(allsigids, str):
-                allsigids_list = allsigids
-            elif hasattr(allsigids, 'tolist'):
-                allsigids_list = allsigids.tolist()
-            else:
-                allsigids_list = list(allsigids)
-            # Assign index directly instead of using set_index to avoid column lookup
+        # signature statistics sent by the caller (SigProfilerExtractor); the signature plot labels
+        # keep the stability and total-mutation texts passed in signature_total_mutations
+        if isinstance(signature_stats, pd.DataFrame):
             signature_stats = signature_stats.copy()
-            signature_stats.index = pd.Index(allsigids_list)
-            signature_stats = signature_stats.rename_axis("Signatures", axis="columns")
+            signature_stats.index = pd.Index(list(allsigids))
             signature_stats.to_csv(
                 layer_directory
                 + "/Solution_Stats"
@@ -1529,14 +1522,8 @@ def make_final_solution(
                 + "_"
                 + "Signatures_Stats.txt",
                 sep="\t",
-                index_label=[exposures.columns.name],
+                index_label="Signatures",
             )
-            signature_total_mutations = np.sum(exposureAvg, axis=1).astype(int)
-            signature_total_mutations = signature_plotting_text(
-                signature_total_mutations, "Sig. Mutations", "integer"
-            )
-        except:
-            pass
     else:
         signature_total_mutations = np.sum(exposureAvg, axis=1).astype(int)
         signature_total_mutations = signature_plotting_text(

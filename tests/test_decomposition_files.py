@@ -1364,3 +1364,26 @@ class TestReferenceVariants:
         _assert_close(_assignment_activities(out), spec["expected"])
         with open(os.path.join(out, "JOB_METADATA_SPA.txt")) as fh:
             assert "Reference signatures: " + os.path.basename(spec["reference"]) in fh.read()
+
+
+class TestExtractorSignatureStats:
+    def test_signature_stats_written_from_devopts(self, extractor_run):
+        path = os.path.join(extractor_run["denovo"], "Solution_Stats", "SBS96_De-Novo_Signatures_Stats.txt")
+        written = pd.read_csv(path, sep="\t", index_col=0)
+        assert written.index.name == "Signatures"
+        assert list(written.index) == ["SBS96A", "SBS96B"]
+        expected = extractor_run["devopts"]["signature_stats"]
+        assert list(written.columns) == list(expected.columns)
+        assert np.allclose(written.to_numpy(), expected.to_numpy())
+
+    def test_signature_plot_labels_from_devopts(self, monkeypatch, tmp_path):
+        # the de novo signature plots keep the stability and total-mutation texts sent by the caller
+        from SigProfilerAssignment import decompose_subroutines as sub
+        calls = []
+        monkeypatch.setattr(sub.plot, "plotSBS",
+                            lambda *args, **kwargs: calls.append((args[2], kwargs)))
+        run = _extractor_call(tmp_path, samples_as_frame=False)
+        denovo = [kwargs for project, kwargs in calls if project == "SBS96_De-Novo"]
+        assert len(denovo) == 1
+        assert denovo[0]["custom_text_upper"] == run["devopts"]["signature_stabilities"]
+        assert denovo[0]["custom_text_middle"] == run["devopts"]["signature_total_mutations"]

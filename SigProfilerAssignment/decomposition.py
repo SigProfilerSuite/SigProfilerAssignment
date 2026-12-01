@@ -762,6 +762,7 @@ def spa_analyze(
                 verbose=verbose,
                 genome_build=genome_build,
                 signature_total_mutations=signature_total_mutations,
+                signature_stats=signature_stats,
                 add_penalty=nnls_add_penalty,
                 remove_penalty=nnls_remove_penalty,
                 process_std_error=processSTE,
