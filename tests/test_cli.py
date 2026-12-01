@@ -1,7 +1,10 @@
 import pytest
 import argparse
 import os
+import subprocess
+import sys
 import SigProfilerAssignment
+from SigProfilerAssignment import SigProfilerAssignment_CLI
 from SigProfilerAssignment.controllers import cli_controller
 from SigProfilerAssignment.controllers.cli_controller import (
     parse_arguments_common,
@@ -170,3 +173,36 @@ class TestCosmicVersionArgument:
     def test_default_version(self):
         args = parse_arguments_common(["in.txt", "out_dir"], "test")
         assert str(args.cosmic_version) == "3.6"
+
+
+# ─── SigProfilerAssignment_CLI.main_function ──────────────────────────────────────────────
+
+class TestMainFunction:
+    @pytest.fixture
+    def dispatched(self, monkeypatch):
+        calls = []
+        for name in ("dispatch_cosmic_fit", "dispatch_denovo_fit", "dispatch_decompose_fit"):
+            monkeypatch.setattr(cli_controller.CliController, name,
+                                lambda self, args, name=name: calls.append((name, args)))
+        return calls
+
+    @pytest.mark.parametrize("argv", [["SigProfilerAssignment"], ["SigProfilerAssignment", "not_a_command"]])
+    def test_prints_usage_without_valid_command(self, argv, monkeypatch, capsys, dispatched):
+        monkeypatch.setattr(sys, "argv", argv)
+        SigProfilerAssignment_CLI.main_function()
+        out = capsys.readouterr().out
+        assert out.startswith("Usage: SigProfilerAssignment <command> [<args>]")
+        for command in ("decompose_fit", "denovo_fit", "cosmic_fit"):
+            assert "  {}: ".format(command) in out
+        assert dispatched == []
+
+    @pytest.mark.parametrize("command", ["cosmic_fit", "denovo_fit", "decompose_fit", "COSMIC_FIT"])
+    def test_dispatches_command_with_remaining_arguments(self, command, monkeypatch, dispatched):
+        monkeypatch.setattr(sys, "argv", ["SigProfilerAssignment", command, "in.txt", "out_dir", "--cpu", "2"])
+        SigProfilerAssignment_CLI.main_function()
+        assert dispatched == [("dispatch_" + command.lower(), ["in.txt", "out_dir", "--cpu", "2"])]
+
+    def test_module_runs_as_script(self, tmp_path):
+        result = subprocess.run([sys.executable, "-m", "SigProfilerAssignment.SigProfilerAssignment_CLI"],
+                                capture_output=True, text=True, cwd=str(tmp_path), check=True)
+        assert result.stdout.startswith("Usage: SigProfilerAssignment <command> [<args>]")
