@@ -170,6 +170,19 @@ def parse_arguments_common(args: List[str], description: str) -> argparse.Namesp
         default=True,
         help="Automatically add background signatures SBS1 and SBS5 (default: True).",
     )
+    parser.add_argument(
+        "--matrix_output",
+        default=None,
+        help="Folder for the intermediate files built from VCF or segment input (default: next to the input).",
+    )
+    parser.add_argument(
+        "--seqInfo",
+        type=str2bool,
+        nargs="?",
+        const=True,
+        default=True,
+        help="For VCF input, write the sequence information files needed by --export_probabilities_per_mutation (default: True).",
+    )
     
 
     return parser.parse_args(args)
@@ -206,6 +219,8 @@ class CliController:
             export_probabilities=parsed_args.export_probabilities,
             export_probabilities_per_mutation=parsed_args.export_probabilities_per_mutation,
             add_background_signatures=parsed_args.add_background_signatures,
+            matrix_output=parsed_args.matrix_output,
+            seqInfo=parsed_args.seqInfo,
             volume=parsed_args.volume,
         )
 
@@ -238,6 +253,8 @@ class CliController:
             export_probabilities=parsed_args.export_probabilities,
             export_probabilities_per_mutation=parsed_args.export_probabilities_per_mutation,
             add_background_signatures=parsed_args.add_background_signatures,
+            matrix_output=parsed_args.matrix_output,
+            seqInfo=parsed_args.seqInfo,
             volume=parsed_args.volume,
         )
 
@@ -271,5 +288,7 @@ class CliController:
             export_probabilities_per_mutation=parsed_args.export_probabilities_per_mutation,
             sample_reconstruction_plots=parsed_args.sample_reconstruction_plots,
             add_background_signatures=parsed_args.add_background_signatures,
+            matrix_output=parsed_args.matrix_output,
+            seqInfo=parsed_args.seqInfo,
             volume=parsed_args.volume,
         )

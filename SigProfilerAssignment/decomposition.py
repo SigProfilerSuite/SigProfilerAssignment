@@ -221,6 +221,10 @@ def record_parameters(sysdata, execution_parameters, start_time):
     sysdata.write("\tcpu: {}\n".format(execution_parameters["cpu"]))
     if execution_parameters["volume"] is not None:
         sysdata.write("\tvolume: {}\n".format(execution_parameters["volume"]))
+    if execution_parameters.get("matrix_output") is not None:
+        sysdata.write("\tmatrix_output: {}\n".format(execution_parameters["matrix_output"]))
+    if execution_parameters["input_type"].lower() == "vcf" and "seqInfo" in execution_parameters:
+        sysdata.write("\tseqInfo: {}\n".format(execution_parameters["seqInfo"]))
     sysdata.write(
         "\treference_genome: {}\n".format(execution_parameters["reference_genome"])
     )
@@ -315,6 +319,8 @@ def spa_analyze(
     volume=None,
     cpu=-1,
     add_background_signatures=True,
+    matrix_output=None,
+    seqInfo=True,
 ):
     """
     Decomposes the De Novo Signatures into COSMIC Signatures and assigns COSMIC signatures into samples.
@@ -329,6 +335,8 @@ def spa_analyze(
         verbose = Boolean. Prints statements. Default value is False.
         exome = Boolean. Defines if the exome renormalized signatures will be used. The default value is False.
         sample_reconstruction_plots (str): Select output format for sample reconstruction plots. Valid options are {'pdf', 'png', 'both', 'none'}. Default is 'none'.
+        matrix_output = A string. Folder for the intermediate files built from VCF or segment input (matrices, logs and sequence information). The default None writes them next to the input, as in earlier versions.
+        seqInfo = Boolean. For VCF input, write the sequence information files needed by export_probabilities_per_mutation. The default value is True.
 
     Values:
         The files below will be generated in the output folder.
@@ -372,7 +380,23 @@ def spa_analyze(
             "If denovo_refit or decompose_fit is True, signatures cannot be empty"
         )
 
-    if input_type.lower() == "vcf":
+    is_vcf = input_type.lower() == "vcf"
+    is_seg = input_type.split(":")[0].lower() == "seg"
+    if is_vcf and not seqInfo and export_probabilities and export_probabilities_per_mutation:
+        raise ValueError(
+            "seqInfo=False cannot be combined with export_probabilities_per_mutation=True: "
+            "the per-mutation probabilities are computed from the sequence information files."
+        )
+    if (is_vcf or is_seg) and matrix_output is None:
+        # without matrix_output the intermediate files go next to the input
+        input_folder = samples if is_vcf else os.path.dirname(os.path.abspath(samples))
+        if os.path.isdir(input_folder) and not os.access(input_folder, os.W_OK):
+            raise PermissionError(
+                "Cannot write intermediate files next to the input ({}). "
+                "Use matrix_output to choose another folder.".format(input_folder)
+            )
+
+    if is_vcf:
         project_name = "Input_vcffiles"
         vcf_context = context_type
         data = datadump.SigProfilerMatrixGeneratorFunc(
@@ -385,14 +409,20 @@ def spa_analyze(
             plot=False,
             gs=False,
             volume=volume,
+            seqInfo=seqInfo,
+            output_directory=matrix_output,
         )
         genomes = data[vcf_context]
 
-    elif input_type.split(":")[0].lower() == "seg":
+    elif is_seg:
         cnv_file_type = input_type.split(":")[1].upper()
         context_type = "CNV48"
+        if matrix_output is None:
+            cnv_output = os.path.dirname(os.path.abspath(samples))
+        else:
+            cnv_output = matrix_output
         genomes = scna.generateCNVMatrix(
-            cnv_file_type, samples, cnv_file_type, os.path.dirname(samples) + "/"
+            cnv_file_type, samples, cnv_file_type, os.path.join(cnv_output, "")
         )
         genomes = genomes.set_index("MutationType")
 
@@ -589,6 +619,8 @@ def spa_analyze(
         "exclude_signature_subgroups": exclude_signature_subgroups,
         "export_probabilities_per_mutation": export_probabilities_per_mutation,
         "sample_reconstruction_plots": sample_reconstruction_plots,
+        "matrix_output": matrix_output,
+        "seqInfo": seqInfo,
     }
 
     if make_metadata:
@@ -802,6 +834,7 @@ def spa_analyze(
                 export_probabilities_per_mutation=export_probabilities_per_mutation,
                 samples=samples,
                 input_type=input_type,
+                matrix_output=matrix_output,
                 denovo_refit_option=denovo_refit_option,
                 exome=exome,
                 volume=volume,
@@ -843,6 +876,7 @@ def spa_analyze(
                 export_probabilities_per_mutation=export_probabilities_per_mutation,
                 samples=samples,
                 input_type=input_type,
+                matrix_output=matrix_output,
                 denovo_refit_option=denovo_refit_option,
                 exome=exome,
                 volume=volume,
@@ -1079,6 +1113,7 @@ def spa_analyze(
             export_probabilities_per_mutation=export_probabilities_per_mutation,
             samples=samples,
             input_type=input_type,
+            matrix_output=matrix_output,
             denovo_refit_option=denovo_refit_option,
             exome=exome,
             volume=volume,
@@ -1245,6 +1280,7 @@ def spa_analyze(
             export_probabilities_per_mutation=export_probabilities_per_mutation,
             samples=samples,
             input_type=input_type,
+            matrix_output=matrix_output,
             denovo_refit_option=denovo_refit_option,
             exome=exome,
             volume=volume,

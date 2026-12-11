@@ -38,7 +38,7 @@ requirements = [
     "joblib>=1.4.0",  # first joblib release supporting NumPy 2.0
     "matplotlib>=3.8.4",  # first matplotlib release with wheels built against NumPy 2.0
     "pillow>=10.0.0",
-    "SigProfilerMatrixGenerator>=1.3.0",
+    "SigProfilerMatrixGenerator>=1.3.5",
     "sigProfilerPlotting>=1.5.0",  # SBS384/SBS4608 contexts
     "reportlab>=3.6.0,<=4.5.1",  # older releases have no Python 3.9 wheels; 5.1.0+ requires Python 3.10+
     "pypdf>=6.0.0",

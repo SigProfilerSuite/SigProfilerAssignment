@@ -13,6 +13,7 @@ the GRCh37 reference of SigProfilerMatrixGenerator (skipped when it is missing).
 Run with: pytest tests/test_decomposition_files.py -v
 """
 import contextlib
+import inspect
 import io
 import os
 import re
@@ -1187,6 +1188,121 @@ class TestVcfInput:
         matrix = str(vcf_run["vcf"] / "output" / "SBS" / "Input_vcffiles.SBS96.all")
         _run(Analyze.cosmic_fit, tmp_path, samples=matrix)
         assert _assignment_activities(tmp_path).equals(_assignment_activities(vcf_run["out"]))
+
+
+# ─── folder for the intermediate matrices (matrix_output) and seqInfo ──────────────────────────────
+
+skip_as_root = pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
+                                  reason="root can write into read-only folders")
+READ_ONLY_MESSAGE = "Cannot write intermediate files next to the input ({}). Use matrix_output to choose another folder."
+SEQINFO_MESSAGE = ("seqInfo=False cannot be combined with export_probabilities_per_mutation=True: "
+                   "the per-mutation probabilities are computed from the sequence information files.")
+
+
+@contextlib.contextmanager
+def _read_only(path):
+    mode = os.stat(str(path)).st_mode
+    os.chmod(str(path), 0o555)
+    try:
+        yield path
+    finally:
+        os.chmod(str(path), mode)
+
+
+@needs_grch37
+@skip_as_root
+class TestVcfMatrixOutput:
+    @pytest.fixture(scope="class")
+    def custom_run(self, tmp_path_factory):
+        d = tmp_path_factory.mktemp("vcf_matrix_output")
+        vcf = _vcf_folder(d / "vcf")
+        matrices = d / "matrices"
+        with _read_only(vcf):
+            out = _run(Analyze.cosmic_fit, d / "out", samples=str(vcf), input_type="vcf",
+                       export_probabilities_per_mutation=True, matrix_output=str(matrices))
+        return {"vcf": vcf, "matrices": matrices, "out": out}
+
+    def test_input_folder_untouched(self, custom_run):
+        assert sorted(os.listdir(custom_run["vcf"])) == [n + ".vcf" for n in VCF_SAMPLES]
+
+    def test_matrices_in_matrix_output(self, custom_run):
+        assert os.path.isfile(custom_run["matrices"] / "SBS" / "Input_vcffiles.SBS96.all")
+        assert os.path.isdir(custom_run["matrices"] / "vcf_files" / "SNV")
+
+    def test_same_activities_as_the_generated_matrix(self, custom_run, tmp_path):
+        _run(Analyze.cosmic_fit, tmp_path, samples=str(custom_run["matrices"] / "SBS" / "Input_vcffiles.SBS96.all"))
+        assert _assignment_activities(tmp_path).equals(_assignment_activities(custom_run["out"]))
+
+    def test_probabilities_per_mutation(self, custom_run):
+        tables = _mutation_probabilities(custom_run["out"])
+        matrix = pd.read_csv(custom_run["matrices"] / "SBS" / "Input_vcffiles.SBS96.all", sep="\t", index_col=0)
+        for sample in VCF_SAMPLES:
+            assert len(tables["Decomposed_Mutation_Probabilities_{}.txt".format(sample)]) == matrix[sample].sum()
+
+    def test_metadata_records_matrix_output(self, custom_run):
+        assert "\tmatrix_output: {}\n".format(custom_run["matrices"]) in _metadata(custom_run["out"])
+
+
+@needs_grch37
+class TestVcfWithoutSeqInfo:
+    @pytest.fixture(scope="class")
+    def run(self, tmp_path_factory):
+        d = tmp_path_factory.mktemp("vcf_no_seqinfo")
+        vcf = _vcf_folder(d / "vcf")
+        out = _run(Analyze.cosmic_fit, d / "out", samples=str(vcf), input_type="vcf", seqInfo=False)
+        return {"vcf": vcf, "out": out}
+
+    def test_no_sequence_information_files(self, run):
+        assert os.path.isfile(run["vcf"] / "output" / "SBS" / "Input_vcffiles.SBS96.all")
+        assert not os.path.exists(run["vcf"] / "output" / "vcf_files")
+
+    def test_metadata_records_seqinfo(self, run):
+        assert "\tseqInfo: False\n" in _metadata(run["out"])
+
+
+class TestMatrixOutputChecks:
+    @skip_as_root
+    def test_read_only_vcf_folder(self, tmp_path):
+        vcf = _vcf_folder(tmp_path / "vcf")
+        with _read_only(vcf), pytest.raises(PermissionError, match=re.escape(READ_ONLY_MESSAGE.format(vcf))):
+            _run(Analyze.cosmic_fit, tmp_path / "out", samples=str(vcf), input_type="vcf")
+
+    @skip_as_root
+    def test_read_only_segment_folder(self, tmp_path):
+        (tmp_path / "input").mkdir()
+        seg = tmp_path / "input" / "segments.tsv"
+        _dummy_ascat(seg)
+        with _read_only(tmp_path / "input"), pytest.raises(
+                PermissionError, match=re.escape(READ_ONLY_MESSAGE.format(tmp_path / "input"))):
+            _run(Analyze.cosmic_fit, tmp_path / "out", samples=str(seg), input_type="seg:ASCAT")
+    def test_seqinfo_false_with_probabilities_per_mutation(self, tmp_path):
+        with pytest.raises(ValueError, match=re.escape(SEQINFO_MESSAGE)):
+            _run(Analyze.cosmic_fit, tmp_path / "out", samples=str(tmp_path), input_type="vcf",
+                 seqInfo=False, export_probabilities_per_mutation=True)
+
+    @skip_as_root
+    def test_segment_matrix_output(self, tmp_path):
+        (tmp_path / "input").mkdir()
+        seg = tmp_path / "input" / "segments.tsv"
+        _dummy_ascat(seg)
+        matrices = tmp_path / "matrices"
+        with _read_only(tmp_path / "input"):
+            _run(Analyze.cosmic_fit, tmp_path / "out", samples=str(seg), input_type="seg:ASCAT",
+                 matrix_output=str(matrices))
+        assert os.listdir(tmp_path / "input") == ["segments.tsv"]
+        _run(Analyze.cosmic_fit, tmp_path / "check", samples=str(matrices / "ASCAT.CNV48.matrix.tsv"))
+        assert _assignment_activities(tmp_path / "check").equals(_assignment_activities(tmp_path / "out"))
+    def test_segment_file_name_without_folder(self, tmp_path, monkeypatch):
+        # a bare file name means the current folder, as for the input itself
+        monkeypatch.chdir(tmp_path)
+        _dummy_ascat(tmp_path / "segments.tsv")
+        _run(Analyze.cosmic_fit, tmp_path / "out", samples="segments.tsv", input_type="seg:ASCAT")
+        assert os.path.isfile(tmp_path / "ASCAT.CNV48.matrix.tsv")
+    @pytest.mark.parametrize("fn", [Analyze.cosmic_fit, Analyze.denovo_fit, Analyze.decompose_fit])
+    def test_analyzer_defaults(self, fn):
+        params = inspect.signature(fn).parameters
+        assert params["matrix_output"].default is None
+        assert params["seqInfo"].default is True
 
 
 # ─── get_storage_dir ──────────────────────────────────────────────

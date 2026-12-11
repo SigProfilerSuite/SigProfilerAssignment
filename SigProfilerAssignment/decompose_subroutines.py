@@ -1202,6 +1202,7 @@ def make_final_solution(
     exome=False,
     volume=None,
     cpu=-1,
+    matrix_output=None,
 ):
     if processAvg.shape[0] == allgenomes.shape[0] and processAvg.shape[0] != 96:
         collapse_to_SBS96 = False
@@ -1719,7 +1720,9 @@ def make_final_solution(
                     (
                         probability_per_mutation,
                         samples_prob_per_mut,
-                    ) = probabilities_per_mutation(probability, samples, m, exome)
+                    ) = probabilities_per_mutation(
+                        probability, samples, m, exome, matrix_output=matrix_output
+                    )
 
                     if denovo_refit_option:
                         if refit_denovo_signatures:
@@ -1896,20 +1899,28 @@ def probabilities(W, H, index, allsigids, allcolnames):
 
 
 ################################################### Generation of probabilities for each processes given to A mutation ############################################
-def probabilities_per_mutation(probability_matrix, samples_path, m, exome=False):
+def probabilities_per_mutation(
+    probability_matrix, samples_path, m, exome=False, matrix_output=None
+):
 
     probability_matrix = probability_matrix.reset_index()
 
+    # sequence information written by SigProfilerMatrixGenerator: in matrix_output when given,
+    # otherwise in the output folder next to the VCF files
+    if matrix_output is None:
+        seqinfo_root = samples_path + "/output"
+    else:
+        seqinfo_root = matrix_output
     if m == "96":
-        seqinfo_path = samples_path + "/output/vcf_files/SNV/"
+        seqinfo_path = seqinfo_root + "/vcf_files/SNV/"
         interval_low = 3
         interval_high = -1
     if m == "78":
-        seqinfo_path = samples_path + "/output/vcf_files/DBS/"
+        seqinfo_path = seqinfo_root + "/vcf_files/DBS/"
         interval_low = 4
         interval_high = -2
     if m == "83":
-        seqinfo_path = samples_path + "/output/vcf_files/ID/"
+        seqinfo_path = seqinfo_root + "/vcf_files/ID/"
         interval_low = 2
         interval_high = 100
 

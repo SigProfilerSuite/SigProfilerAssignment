@@ -26,6 +26,8 @@ def decompose_fit(
     volume=None,
     cpu=-1,
     add_background_signatures=True,
+    matrix_output=None,
+    seqInfo=True,
 ):
     decomp.spa_analyze(
         samples=samples,
@@ -55,6 +57,8 @@ def decompose_fit(
         volume=volume,
         cpu=cpu,
         add_background_signatures=add_background_signatures,
+        matrix_output=matrix_output,
+        seqInfo=seqInfo,
     )
 
 
@@ -82,6 +86,8 @@ def denovo_fit(
     volume=None,
     cpu=-1,
     add_background_signatures=True,
+    matrix_output=None,
+    seqInfo=True,
 ):
     decomp.spa_analyze(
         samples=samples,
@@ -110,6 +116,8 @@ def denovo_fit(
         volume=volume,
         cpu=cpu,
         add_background_signatures=add_background_signatures,
+        matrix_output=matrix_output,
+        seqInfo=seqInfo,
     )
 
 
@@ -138,6 +146,8 @@ def cosmic_fit(
     volume=None,
     cpu=-1,
     add_background_signatures=True,
+    matrix_output=None,
+    seqInfo=True,
 ):
     decomp.spa_analyze(
         samples=samples,
@@ -167,4 +177,6 @@ def cosmic_fit(
         volume=volume,
         cpu=cpu,
         add_background_signatures=add_background_signatures,
+        matrix_output=matrix_output,
+        seqInfo=seqInfo,
     )

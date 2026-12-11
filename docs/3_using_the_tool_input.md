@@ -61,6 +61,8 @@ The full list of parameters is included in the following table:
 | exclude_signature_subgroups | List | Removes the signatures corresponding to specific subtypes to improve refitting (only available when using default COSMIC reference signatures). The usage is explained below. The default value is None, which corresponds to use all COSMIC signatures |
 | export_probabilities | Boolean | Defines if the probability matrix per mutational context for all samples is created. The default value is True |
 | export_probabilities_per_mutation | Boolean | Defines if the probability matrices per mutation for all samples are created. Only available when `input_type` is "vcf". The default value is False |
+| matrix_output | String | Folder for the intermediate files built from VCF or segmentation input (mutational matrices, logs and sequence information). Useful when the input folder cannot be written. The default value is None, which writes them next to the input |
+| seqInfo | Boolean | Only for `input_type` "vcf": writes the sequence information files of each mutation, needed by `export_probabilities_per_mutation` (both cannot be combined when seqInfo is False). The default value is True |
 | make_plots | Boolean | Toggle on and off for making and saving plots. The default value is True |
 | sample_reconstruction_plots | String | Select the output format for sample reconstruction plots. Valid inputs are 'pdf', 'png', 'both'and  None. The default value is None |
 | verbose | Boolean | Prints detailed statements. The default value is False |

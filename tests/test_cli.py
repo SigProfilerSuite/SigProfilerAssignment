@@ -159,6 +159,24 @@ class TestVolumeIsForwarded:
         (kw,) = captured_call
         assert kw["volume"] is None
 
+
+class TestMatrixOutputIsForwarded:
+    @pytest.mark.parametrize("dispatch", ["dispatch_cosmic_fit", "dispatch_denovo_fit", "dispatch_decompose_fit"])
+    def test_options_reach_spa_analyze(self, captured_call, dispatch):
+        getattr(cli_controller.CliController(), dispatch)(
+            ["in_dir", "out_dir", "--matrix_output", "matrices", "--seqInfo", "False"])
+        (kw,) = captured_call
+        assert kw["matrix_output"] == "matrices"
+        assert kw["seqInfo"] is False
+
+    @pytest.mark.parametrize("dispatch", ["dispatch_cosmic_fit", "dispatch_denovo_fit", "dispatch_decompose_fit"])
+    def test_defaults(self, captured_call, dispatch):
+        getattr(cli_controller.CliController(), dispatch)(["in_dir", "out_dir"])
+        (kw,) = captured_call
+        assert kw["matrix_output"] is None
+        assert kw["seqInfo"] is True
+
+
 class TestCosmicVersionArgument:
     # the version is used to build the reference file name (e.g. COSMIC_v3_SBS_GRCh37.txt)
     @pytest.mark.parametrize("value,name", [("1", "1"), ("2", "2"), ("3", "3"), ("3.0", "3"),
