@@ -1140,7 +1140,8 @@ VCF_DIR = os.path.join(os.path.dirname(spa.__file__), "data", "tests", "vcf_inpu
 VCF_SAMPLES = ["PD3851a", "PD3904a"]
 GRCH37_INSTALLED = os.path.isdir(os.path.join(
     os.path.dirname(SigProfilerMatrixGenerator.__file__), "references", "chromosomes", "tsb", "GRCh37"))
-needs_grch37 = pytest.mark.skipif(not GRCH37_INSTALLED,
+# CI sets SPA_REQUIRE_GRCH37=1 where the genome is installed, so these tests fail there instead of being skipped
+needs_grch37 = pytest.mark.skipif(not GRCH37_INSTALLED and os.environ.get("SPA_REQUIRE_GRCH37") != "1",
                                   reason="needs the GRCh37 reference of SigProfilerMatrixGenerator")
 
 
@@ -1322,6 +1323,115 @@ class TestGetStorageDir:
         monkeypatch.setenv("SIGPROFILERASSIGNMENT_VOLUME", str(tmp_path / "env"))
         assert decomp.get_storage_dir(str(tmp_path / "param")) == str((tmp_path / "env").resolve())
         assert not (tmp_path / "param").exists()
+
+
+# ─── sample statistics (Solution_Stats/<prefix>_Samples_Stats.txt) ──────────────────────────────────────────────
+
+SOLUTIONS = {
+    "cosmic_fit": ("Assignment_Solution", "Assignment_Solution"),
+    "denovo_fit": ("De_Novo_Solution", "De_Novo"),
+    "decompose_fit": ("Decompose_Solution", "Decompose_Solution"),
+}
+
+
+def _samples_stats(output, solution, prefix):
+    path = os.path.join(output, solution, "Solution_Stats", prefix + "_Samples_Stats.txt")
+    stats = pd.read_csv(path, sep="\t", index_col=0)
+    for column in ("L1_Norm_%", "L2_Norm_%"):
+        stats[column] = stats[column].str.rstrip("%").astype(float)
+    return stats
+
+
+def _assert_stats_match_the_fit(output, solution, prefix, samples):
+    """The statistics must describe the written fit (any input): they are recomputed from the
+    input samples, the written activities and the written signatures."""
+    acts = _activities(output, solution, prefix)
+    sigs = pd.read_csv(os.path.join(output, solution, "Signatures", prefix + "_Signatures.txt"),
+                       sep="\t", index_col=0)
+    stats = _samples_stats(output, solution, prefix)
+    assert list(stats.index) == list(acts.index)
+    estimate = sigs[acts.columns].to_numpy() @ acts.T.to_numpy()
+    for i, sample in enumerate(acts.index):
+        p = samples[sample].to_numpy(dtype=float)
+        q = estimate[:, i]
+        row = stats.loc[sample]
+        assert row["Total Mutations"] == p.sum()
+        assert row["Cosine Similarity"] == pytest.approx(p @ q / np.linalg.norm(p) / np.linalg.norm(q), abs=1e-3)
+        assert row["L1 Norm"] == pytest.approx(np.abs(p - q).sum(), abs=1e-2)
+        assert row["L1_Norm_%"] == pytest.approx(100 * np.abs(p - q).sum() / p.sum(), abs=1e-2)
+        assert row["L2 Norm"] == pytest.approx(np.linalg.norm(p - q), abs=1e-2)
+        assert row["L2_Norm_%"] == pytest.approx(100 * np.linalg.norm(p - q) / np.linalg.norm(p), abs=1e-2)
+
+
+def _poor_fit_samples():
+    # profiles that no COSMIC combination reproduces well: a flat profile and a single-context spike
+    cosmic = _cosmic()
+    samples = pd.DataFrame({"flat": 20, "spike": 0}, index=cosmic.index)
+    samples.iloc[10, 1] = 500
+    samples.index.name = "MutationType"
+    return samples
+
+
+@pytest.fixture(scope="module")
+def poor_fit_run(tmp_path_factory):
+    d = tmp_path_factory.mktemp("poor_fit")
+    samples = _poor_fit_samples()
+    samples.to_csv(d / "samples.txt", sep="\t")
+    return {"samples": samples, "out": _run(Analyze.cosmic_fit, d / "out", samples=str(d / "samples.txt"))}
+
+
+class TestSamplesStats:
+    @pytest.mark.parametrize("mode", list(SOLUTIONS))
+    def test_match_the_fit_of_the_dummy_mixtures(self, mode, inputs, cosmic_run, denovo_run, decompose_run):
+        output = {"cosmic_fit": cosmic_run, "denovo_fit": denovo_run, "decompose_fit": decompose_run}[mode]
+        _assert_stats_match_the_fit(output, *SOLUTIONS[mode], inputs["samples"])
+
+    def test_match_the_fit_of_poorly_fitted_samples(self, poor_fit_run):
+        _assert_stats_match_the_fit(poor_fit_run["out"], *SOLUTIONS["cosmic_fit"], poor_fit_run["samples"])
+
+    def test_values_for_the_dummy_mixtures(self, cosmic_run):
+        # noise-free mixtures of reference signatures: near-perfect fit; only the integer
+        # rounding of the dummy profiles and of the activities is left
+        stats = _samples_stats(cosmic_run, *SOLUTIONS["cosmic_fit"])
+        assert stats["Total Mutations"].to_dict() == {"S1": 3500, "S2": 1801, "S3": 2602}
+        assert (stats["Cosine Similarity"] == 1.0).all()
+        assert stats["L1 Norm"].to_numpy() == pytest.approx([24.047, 24.888, 24.077], abs=4)
+        assert stats["L2 Norm"].to_numpy() == pytest.approx([2.837, 2.918, 2.82], abs=2)
+
+    def test_values_for_poorly_fitted_samples(self, poor_fit_run):
+        # a poor fit is reported as such, not hidden
+        stats = _samples_stats(poor_fit_run["out"], *SOLUTIONS["cosmic_fit"])
+        assert stats["Cosine Similarity"].to_dict() == {"flat": 0.932, "spike": 0.757}
+        assert stats.loc["flat", "L1_Norm_%"] == pytest.approx(31.109, abs=0.5)
+        assert stats.loc["spike", "L1_Norm_%"] == pytest.approx(126.987, abs=0.5)
+
+
+# ─── background signatures (add_background_signatures) ──────────────────────────────────────────────
+
+# 2000 SBS13 mutations plus a small SBS1 contribution
+BACKGROUND_MIX = {"SBS13": 2000, "SBS1": 60}
+
+
+@pytest.fixture(scope="module")
+def background_runs(tmp_path_factory):
+    d = tmp_path_factory.mktemp("background")
+    cosmic = _cosmic()
+    profile = sum(n * cosmic[sig] for sig, n in BACKGROUND_MIX.items())
+    samples = pd.DataFrame({"S": np.round(profile).astype(int)}, index=cosmic.index)
+    samples.index.name = "MutationType"
+    samples.to_csv(d / "samples.txt", sep="\t")
+    return {flag: _assignment_activities(_run(Analyze.cosmic_fit, d / "out_{}".format(flag),
+                                              samples=str(d / "samples.txt"),
+                                              add_background_signatures=flag))
+            for flag in (True, False)}
+
+
+class TestBackgroundSignatures:
+    def test_small_background_signature_is_kept(self, background_runs):
+        _assert_close(background_runs[True], {"S": {"SBS13": 1996, "SBS1": 60}})
+
+    def test_without_background_signatures_it_is_dropped(self, background_runs):
+        _assert_close(background_runs[False], {"S": {"SBS13": 2056}})
 
 
 # ─── import side effects ──────────────────────────────────────────────

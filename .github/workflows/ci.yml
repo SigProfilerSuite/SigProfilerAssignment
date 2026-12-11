@@ -62,9 +62,12 @@ jobs:
         SigProfilerMatrixGenerator install GRCh37 --local_genome ${{ github.workspace }}/src/
 
     - name: Run unit tests
+      env:
+        # GRCh37 is installed in this job: tests that need it must run, not be skipped
+        SPA_REQUIRE_GRCH37: "1"
       run: |
         pip install pytest
-        pytest -s -rw tests
+        pytest -s -rws tests
 
     - name: Run integration test
       run: |
@@ -115,4 +118,4 @@ jobs:
 
     - name: Run unit tests
       run: |
-        pytest -rw tests
+        pytest -rws tests
