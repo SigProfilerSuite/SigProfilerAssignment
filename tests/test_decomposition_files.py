@@ -7,6 +7,8 @@ so no genome reference, network or real data is needed. Outputs go to tmp_path.
 The tests lock the current behaviour on valid input: selected signatures,
 activities (within +-2 mutations to tolerate platform rounding), mutation-burden
 conservation, output files and finite mutation-type probabilities.
+The VCF input tests use the small public VCFs tracked in the repository and need
+the GRCh37 reference of SigProfilerMatrixGenerator (skipped when it is missing).
 
 Run with: pytest tests/test_decomposition_files.py -v
 """
@@ -14,12 +16,14 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 import numpy as np
 import pandas as pd
 import pytest
+import SigProfilerMatrixGenerator
 
 import SigProfilerAssignment as spa
 from SigProfilerAssignment import Analyzer as Analyze
@@ -1125,6 +1129,64 @@ class TestSegmentInput:
         matrix = str(seg_run["dir"] / "input" / "ASCAT.CNV48.matrix.tsv")
         _run(Analyze.cosmic_fit, tmp_path, samples=matrix)
         assert _assignment_activities(tmp_path).equals(_assignment_activities(seg_run["out"]))
+
+
+# ─── VCF input (input_type="vcf") ──────────────────────────────────────────────
+
+# Small public VCFs tracked in the repository; the matrices are built by SigProfilerMatrixGenerator,
+# which needs its GRCh37 reference installed (the tests are skipped without it).
+VCF_DIR = os.path.join(os.path.dirname(spa.__file__), "data", "tests", "vcf_input")
+VCF_SAMPLES = ["PD3851a", "PD3904a"]
+GRCH37_INSTALLED = os.path.isdir(os.path.join(
+    os.path.dirname(SigProfilerMatrixGenerator.__file__), "references", "chromosomes", "tsb", "GRCh37"))
+needs_grch37 = pytest.mark.skipif(not GRCH37_INSTALLED,
+                                  reason="needs the GRCh37 reference of SigProfilerMatrixGenerator")
+
+
+def _vcf_folder(path):
+    path.mkdir()
+    for name in VCF_SAMPLES:
+        shutil.copy(os.path.join(VCF_DIR, name + ".vcf"), str(path / (name + ".vcf")))
+    return path
+
+
+def _mutation_probabilities(output):
+    folder = os.path.join(output, "Assignment_Solution", "Activities", "Decomposed_Mutation_Probabilities")
+    return {name: pd.read_csv(os.path.join(folder, name), sep="\t") for name in sorted(os.listdir(folder))}
+
+
+@needs_grch37
+class TestVcfInput:
+    @pytest.fixture(scope="class")
+    def vcf_run(self, tmp_path_factory):
+        d = tmp_path_factory.mktemp("vcf")
+        vcf = _vcf_folder(d / "vcf")
+        out = _run(Analyze.cosmic_fit, d / "out", samples=str(vcf), input_type="vcf",
+                   export_probabilities_per_mutation=True)
+        return {"vcf": vcf, "out": out}
+
+    def test_one_row_per_sample(self, vcf_run):
+        assert sorted(_assignment_activities(vcf_run["out"]).index) == VCF_SAMPLES
+
+    def test_writes_matrices_next_to_input(self, vcf_run):
+        # current behaviour: the matrices, logs and sequence information go to the VCF folder
+        assert sorted(os.listdir(vcf_run["vcf"])) == sorted([n + ".vcf" for n in VCF_SAMPLES] + ["input", "output"])
+        assert os.path.isfile(vcf_run["vcf"] / "output" / "SBS" / "Input_vcffiles.SBS96.all")
+        assert os.path.isdir(vcf_run["vcf"] / "output" / "vcf_files" / "SNV")
+
+    def test_probabilities_per_mutation(self, vcf_run):
+        tables = _mutation_probabilities(vcf_run["out"])
+        assert list(tables) == ["Decomposed_Mutation_Probabilities_{}.txt".format(s) for s in VCF_SAMPLES]
+        matrix = pd.read_csv(vcf_run["vcf"] / "output" / "SBS" / "Input_vcffiles.SBS96.all", sep="\t", index_col=0)
+        for sample in VCF_SAMPLES:
+            # one row per single base substitution of the sample
+            table = tables["Decomposed_Mutation_Probabilities_{}.txt".format(sample)]
+            assert len(table) == matrix[sample].sum()
+
+    def test_same_activities_as_the_generated_matrix(self, vcf_run, tmp_path):
+        matrix = str(vcf_run["vcf"] / "output" / "SBS" / "Input_vcffiles.SBS96.all")
+        _run(Analyze.cosmic_fit, tmp_path, samples=matrix)
+        assert _assignment_activities(tmp_path).equals(_assignment_activities(vcf_run["out"]))
 
 
 # ─── get_storage_dir ──────────────────────────────────────────────
